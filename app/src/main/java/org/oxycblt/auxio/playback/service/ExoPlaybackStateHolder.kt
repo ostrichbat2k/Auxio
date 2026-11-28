@@ -377,6 +377,16 @@ class ExoPlaybackStateHolder(
      *
      * [pendingPlayJob] exists so a rapid play/pause/play doesn't let a stale await from the first
      * tap land [Player.playWhenReady] back to `true` after a later tap explicitly paused.
+     *
+     * Activation finishing is still not the end of the HAL-to-USB switch (#62): activation hands the
+     * interface back to the HAL, so the first play of a track still has to reclaim it and relock the
+     * DAC's clock, 1.6-2.9s that [UsbAudioManager] runs on its own thread after [Player.playWhenReady]
+     * is already `true`. The player reports playing (and its position estimate runs ahead) for all
+     * of it. [UsbAudioManager.prewarmOutput] does that switch *before* playback starts instead, and
+     * [UsbAudioManager.awaitOutputWarm] holds [Player.playWhenReady] until it is done. It does
+     * nothing (returns false) when the track isn't routed to USB or its output isn't built yet, in
+     * which case this starts playing straight away as before, and a failed or timed-out warm-up
+     * likewise just falls through to the old behaviour.
      */
     override fun playing(playing: Boolean) {
         desiredPlaying = playing
@@ -388,6 +398,10 @@ class ExoPlaybackStateHolder(
         pendingPlayJob = restoreScope.launch {
             usbAudioManager.triggerActivation()
             usbAudioManager.awaitActivation()
+            if (usbAudioManager.prewarmOutput()) {
+                val warm = usbAudioManager.awaitOutputWarm()
+                L.d("USB output warm-up before play finished: $warm")
+            }
             withContext(Dispatchers.Main) { player.playWhenReady = true }
         }
     }
