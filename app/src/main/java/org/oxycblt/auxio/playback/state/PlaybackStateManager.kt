@@ -219,9 +219,6 @@ interface PlaybackStateManager {
      */
     fun playing(isPlaying: Boolean)
 
-    /** Set the software output volume, from 0 (silent) to 1 (unity). See [PlaybackStateHolder.volume]. */
-    fun volume(volume: Float)
-
     /**
      * Update the current [RepeatMode].
      *
@@ -561,11 +558,6 @@ class PlaybackStateManagerImpl @Inject constructor() : PlaybackStateManager {
         val stateHolder = stateHolder ?: return
         L.d("Updating playing state to $isPlaying")
         stateHolder.playing(isPlaying)
-    }
-
-    @Synchronized
-    override fun volume(volume: Float) {
-        stateHolder?.volume(volume)
     }
 
     @Synchronized
