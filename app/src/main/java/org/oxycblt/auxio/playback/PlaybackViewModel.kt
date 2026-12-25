@@ -63,8 +63,22 @@ constructor(
     private val playbackSettings: PlaybackSettings,
     private val commandFactory: PlaybackCommand.Factory,
     private val listSettings: ListSettings,
+    private val sleepTimer: SleepTimer,
 ) : ViewModel(), PlaybackStateManager.Listener, PlaybackSettings.Listener {
     private var lastPositionJob: Job? = null
+
+    /** The state of the sleep timer. */
+    val sleepTimerState: StateFlow<SleepTimer.State>
+        get() = sleepTimer.state
+
+    /** Pause playback after [minutes] minutes. */
+    fun startSleepTimer(minutes: Int) = sleepTimer.startIn(minutes * SLEEP_TIMER_MS_PER_MINUTE)
+
+    /** Pause playback when the current track ends. */
+    fun startSleepTimerAtEndOfTrack() = sleepTimer.startAtEndOfTrack()
+
+    /** Cancel the running sleep timer. */
+    fun cancelSleepTimer() = sleepTimer.cancel()
 
     /** The currently playing song. */
     val song: StateFlow<Song?>

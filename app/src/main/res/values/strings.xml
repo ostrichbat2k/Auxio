@@ -130,6 +130,14 @@
 
     <string name="lbl_playback">Now playing</string>
     <string name="lbl_equalizer">Equalizer</string>
+    <string name="lbl_sleep_timer">Sleep timer</string>
+    <string name="lbl_sleep_timer_end_of_track">End of current track</string>
+    <string name="lbl_sleep_timer_custom">Custom…</string>
+    <string name="lbl_sleep_timer_minutes">Minutes</string>
+    <string name="lbl_sleep_timer_cancel">Turn off timer</string>
+    <string name="fmt_sleep_timer_minutes">%d minutes</string>
+    <string name="fmt_sleep_timer_active">Pausing in %d min</string>
+    <string name="lbl_sleep_timer_active_end_of_track">Pausing at the end of this track</string>
     <string name="lbl_lyrics">Lyrics</string>
     <string name="lbl_play">Play</string>
     <string name="lbl_shuffle">Shuffle</string>
