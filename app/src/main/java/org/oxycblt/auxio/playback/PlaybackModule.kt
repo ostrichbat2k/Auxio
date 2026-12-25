@@ -33,5 +33,7 @@ interface PlaybackModule {
     @Binds
     fun stateManager(playbackManager: PlaybackStateManagerImpl): PlaybackStateManager
 
+    @Singleton @Binds fun sleepTimer(sleepTimer: SleepTimerImpl): SleepTimer
+
     @Binds fun settings(playbackSettings: PlaybackSettingsImpl): PlaybackSettings
 }

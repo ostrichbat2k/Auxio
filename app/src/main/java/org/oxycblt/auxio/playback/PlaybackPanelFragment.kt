@@ -30,6 +30,7 @@ import android.graphics.Shader
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.LayoutInflater
 import android.view.MenuItem
@@ -330,8 +331,50 @@ class PlaybackPanelFragment :
         lyricsOverlayLayoutManager = null
     }
 
+    private fun showSleepTimerDialog() {
+        val context = requireContext()
+        val presets = SLEEP_TIMER_PRESET_MINUTES
+        val labels =
+            presets.map { context.getString(R.string.fmt_sleep_timer_minutes, it) } +
+                context.getString(R.string.lbl_sleep_timer_end_of_track)
+        val active = playbackModel.sleepTimerState.value
+        val builder =
+            MaterialAlertDialogBuilder(context).setTitle(R.string.lbl_sleep_timer).setItems(
+                labels.toTypedArray()
+            ) { _, which ->
+                if (which < presets.size) {
+                    playbackModel.startSleepTimer(presets[which])
+                } else {
+                    playbackModel.startSleepTimerAtEndOfTrack()
+                }
+            }
+        if (active != SleepTimer.State.Inactive) {
+            builder.setNeutralButton(R.string.lbl_sleep_timer_cancel) { _, _ ->
+                playbackModel.cancelSleepTimer()
+            }
+            builder.setMessage(describeSleepTimer(active))
+        }
+        builder.setNegativeButton(R.string.lbl_cancel, null).show()
+    }
+
+    private fun describeSleepTimer(state: SleepTimer.State): String {
+        val context = requireContext()
+        return when (state) {
+            is SleepTimer.State.Countdown -> {
+                val leftMs = state.endsAtElapsedMs - SystemClock.elapsedRealtime()
+                val minutes = ((leftMs + SLEEP_TIMER_MS_PER_MINUTE - 1) / SLEEP_TIMER_MS_PER_MINUTE).coerceAtLeast(1)
+                context.getString(R.string.fmt_sleep_timer_active, minutes.toInt())
+            }
+            SleepTimer.State.EndOfTrack ->
+                context.getString(R.string.lbl_sleep_timer_active_end_of_track)
+            SleepTimer.State.Inactive -> ""
+        }
+    }
+
     override fun onMenuItemClick(item: MenuItem): Boolean {
-        if (item.itemId == R.id.action_open_equalizer) {
+        if (item.itemId == R.id.action_sleep_timer) {
+            showSleepTimerDialog()
+        } else if (item.itemId == R.id.action_open_equalizer) {
             // Launch the system equalizer app, if possible.
             L.d("Launching equalizer")
             val equalizerIntent =
@@ -348,10 +391,10 @@ class PlaybackPanelFragment :
             } catch (e: ActivityNotFoundException) {
                 requireContext().showToast(R.string.err_no_app)
             }
-            return true
+        } else {
+            return false
         }
-
-        return false
+        return true
     }
 
     override fun onSeekConfirmed(positionDs: Long) {
