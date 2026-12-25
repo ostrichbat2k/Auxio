@@ -378,7 +378,7 @@ class PlaybackPanelFragment :
         val context = requireContext()
         return when (state) {
             is SleepTimer.State.Countdown -> {
-                val leftMs = state.endsAtElapsedMs - SystemClock.elapsedRealtime()
+                val leftMs = state.remainingAt(SystemClock.elapsedRealtime())
                 val minutes = ((leftMs + SLEEP_TIMER_MS_PER_MINUTE - 1) / SLEEP_TIMER_MS_PER_MINUTE).coerceAtLeast(1)
                 context.getString(R.string.fmt_sleep_timer_active, minutes.toInt())
             }

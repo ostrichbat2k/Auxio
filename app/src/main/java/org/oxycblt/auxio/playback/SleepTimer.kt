@@ -42,7 +42,10 @@ interface SleepTimer {
     /** What the timer is currently doing. */
     val state: StateFlow<State>
 
-    /** Pause playback after [durationMs] of wall-clock time, replacing any running timer. */
+    /**
+     * Pause playback after [durationMs] of actual playback time, replacing any running timer. The
+     * countdown holds while playback is paused and resumes when it does.
+     */
     fun startIn(durationMs: Long)
 
     /** Pause playback when the currently playing track ends, replacing any running timer. */
@@ -54,8 +57,20 @@ interface SleepTimer {
     sealed interface State {
         data object Inactive : State
 
-        /** Fires at [endsAtElapsedMs], measured on [SystemClock.elapsedRealtime]'s clock. */
-        data class Countdown(val endsAtElapsedMs: Long) : State
+        /**
+         * Counting down. [remainingMs] was left as of [runningSinceMs] (on
+         * [SystemClock.elapsedRealtime]'s clock), or is simply what's left if [runningSinceMs] is
+         * null because playback is paused.
+         */
+        data class Countdown(val remainingMs: Long, val runningSinceMs: Long?) : State {
+            /** The time left at [nowMs], on the same clock as [runningSinceMs]. */
+            fun remainingAt(nowMs: Long) =
+                if (runningSinceMs != null) {
+                    (remainingMs - (nowMs - runningSinceMs)).coerceAtLeast(0)
+                } else {
+                    remainingMs
+                }
+        }
 
         data object EndOfTrack : State
     }
@@ -86,12 +101,10 @@ internal constructor(
 
     override fun startIn(durationMs: Long) {
         require(durationMs > 0) { "Sleep timer duration must be positive" }
-        arm(SleepTimer.State.Countdown(now() + durationMs))
-        job =
-            scope.launch {
-                delay(durationMs)
-                fire()
-            }
+        arm(SleepTimer.State.Countdown(durationMs, now()))
+        scheduleCountdown(durationMs)
+        // Start held if nothing is playing right now.
+        syncCountdown(playbackManager.progression.isPlaying)
     }
 
     override fun startAtEndOfTrack() {
@@ -124,6 +137,31 @@ internal constructor(
         cancel()
     }
 
+    private fun scheduleCountdown(remainingMs: Long) {
+        job?.cancel()
+        job =
+            scope.launch {
+                delay(remainingMs)
+                fire()
+            }
+    }
+
+    /** Hold the countdown while paused, and pick it back up when playback resumes. */
+    private fun syncCountdown(isPlaying: Boolean) {
+        val countdown = _state.value as? SleepTimer.State.Countdown ?: return
+        val running = countdown.runningSinceMs != null
+        if (isPlaying == running) return
+        val remaining = countdown.remainingAt(now())
+        if (isPlaying) {
+            _state.value = SleepTimer.State.Countdown(remaining, now())
+            scheduleCountdown(remaining)
+        } else {
+            job?.cancel()
+            job = null
+            _state.value = SleepTimer.State.Countdown(remaining, null)
+        }
+    }
+
     /**
      * (Re)schedule the end-of-track pause from the latest known position. Called again on every
      * progression/track change, since seeking, pausing and track changes all move the target.
@@ -145,6 +183,7 @@ internal constructor(
     // Only registered while the timer is armed.
 
     override fun onProgressionChanged(progression: Progression) {
+        syncCountdown(progression.isPlaying)
         if (_state.value == SleepTimer.State.EndOfTrack) scheduleEndOfTrack()
     }
 
