@@ -62,11 +62,13 @@ interface SleepTimer {
 }
 
 @Singleton
+@Suppress("TooManyFunctions") // Small, cohesive listener + timer state machine.
 class SleepTimerImpl
 internal constructor(
     private val playbackManager: PlaybackStateManager,
     private val scope: CoroutineScope,
     private val now: () -> Long,
+    private val fadeMs: Long = FADE_MS,
 ) : SleepTimer, PlaybackStateManager.Listener {
     @Inject
     constructor(
@@ -82,14 +84,19 @@ internal constructor(
         get() = _state
 
     private var job: Job? = null
+    private var fading = false
 
     override fun startIn(durationMs: Long) {
         require(durationMs > 0) { "Sleep timer duration must be positive" }
         arm(SleepTimer.State.Countdown(now() + durationMs))
-        job = scope.launch {
-            delay(durationMs)
-            fire()
-        }
+        job =
+            scope.launch {
+                // Fade over the final stretch, but never longer than half the timer itself.
+                val fade = minOf(fadeMs, durationMs / 2)
+                delay(durationMs - fade)
+                fadeOut(fade)
+                fire()
+            }
     }
 
     override fun startAtEndOfTrack() {
@@ -100,6 +107,7 @@ internal constructor(
     override fun cancel() {
         job?.cancel()
         job = null
+        restoreVolume()
         if (_state.value != SleepTimer.State.Inactive) {
             L.d("Sleep timer cancelled")
             _state.value = SleepTimer.State.Inactive
@@ -109,6 +117,7 @@ internal constructor(
 
     private fun arm(newState: SleepTimer.State) {
         job?.cancel()
+        restoreVolume()
         if (_state.value == SleepTimer.State.Inactive) {
             playbackManager.addListener(this)
         }
@@ -116,9 +125,29 @@ internal constructor(
         _state.value = newState
     }
 
+    private suspend fun fadeOut(fade: Long) {
+        if (fade <= 0) return
+        fading = true
+        var elapsed = 0L
+        while (elapsed < fade) {
+            playbackManager.volume(1f - elapsed.toFloat() / fade)
+            delay(FADE_STEP_MS)
+            elapsed += FADE_STEP_MS
+        }
+        playbackManager.volume(0f)
+    }
+
+    private fun restoreVolume() {
+        if (fading) {
+            fading = false
+            playbackManager.volume(1f)
+        }
+    }
+
     private fun fire() {
         L.d("Sleep timer fired, pausing")
         playbackManager.playing(false)
+        // cancel() restores the volume, now that nothing is audible.
         cancel()
     }
 
@@ -152,6 +181,9 @@ internal constructor(
 
     override fun onSessionEnded() = cancel()
 }
+
+private const val FADE_MS = 10_000L
+private const val FADE_STEP_MS = 200L
 
 /** The durations, in minutes, offered when starting a sleep timer. */
 @Suppress("MagicNumber") val SLEEP_TIMER_PRESET_MINUTES = intArrayOf(5, 10, 15, 30, 45, 60)

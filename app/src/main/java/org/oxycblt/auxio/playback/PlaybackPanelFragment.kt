@@ -58,6 +58,7 @@ import org.ostrichbat2k.usbdac.UsbAudioManager
 import org.ostrichbat2k.usbdac.UsbDacPreferences
 import org.ostrichbat2k.usbdac.control.UsbControlState
 import org.oxycblt.auxio.R
+import org.oxycblt.auxio.databinding.DialogSleepTimerCustomBinding
 import org.oxycblt.auxio.databinding.FragmentPlaybackPanelBinding
 import org.oxycblt.auxio.detail.DetailViewModel
 import org.oxycblt.auxio.list.ListViewModel
@@ -336,16 +337,17 @@ class PlaybackPanelFragment :
         val presets = SLEEP_TIMER_PRESET_MINUTES
         val labels =
             presets.map { context.getString(R.string.fmt_sleep_timer_minutes, it) } +
-                context.getString(R.string.lbl_sleep_timer_end_of_track)
+                context.getString(R.string.lbl_sleep_timer_end_of_track) +
+                context.getString(R.string.lbl_sleep_timer_custom)
         val active = playbackModel.sleepTimerState.value
         val builder =
             MaterialAlertDialogBuilder(context).setTitle(R.string.lbl_sleep_timer).setItems(
                 labels.toTypedArray()
             ) { _, which ->
-                if (which < presets.size) {
-                    playbackModel.startSleepTimer(presets[which])
-                } else {
-                    playbackModel.startSleepTimerAtEndOfTrack()
+                when {
+                    which < presets.size -> playbackModel.startSleepTimer(presets[which])
+                    which == presets.size -> playbackModel.startSleepTimerAtEndOfTrack()
+                    else -> showCustomSleepTimerDialog()
                 }
             }
         if (active != SleepTimer.State.Inactive) {
@@ -355,6 +357,21 @@ class PlaybackPanelFragment :
             builder.setMessage(describeSleepTimer(active))
         }
         builder.setNegativeButton(R.string.lbl_cancel, null).show()
+    }
+
+    private fun showCustomSleepTimerDialog() {
+        val binding = DialogSleepTimerCustomBinding.inflate(layoutInflater)
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.lbl_sleep_timer)
+            .setView(binding.root)
+            .setPositiveButton(R.string.lbl_ok) { _, _ ->
+                val minutes = binding.sleepTimerMinutes.text?.toString()?.toIntOrNull()
+                if (minutes != null && minutes > 0) {
+                    playbackModel.startSleepTimer(minutes)
+                }
+            }
+            .setNegativeButton(R.string.lbl_cancel, null)
+            .show()
     }
 
     private fun describeSleepTimer(state: SleepTimer.State): String {

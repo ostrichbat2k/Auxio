@@ -22,6 +22,7 @@ package org.oxycblt.auxio.playback
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -38,7 +39,8 @@ import org.oxycblt.musikr.Song
 class SleepTimerTest {
     private val manager = mockk<PlaybackStateManager>(relaxed = true)
 
-    private fun TestScope.timer() = SleepTimerImpl(manager, this.backgroundScope, { currentTime })
+    private fun TestScope.timer(fadeMs: Long = 0) =
+        SleepTimerImpl(manager, this.backgroundScope, { currentTime }, fadeMs)
 
     @Test
     fun countdownPausesOnceAndGoesInactive() = runTest {
@@ -106,5 +108,39 @@ class SleepTimerTest {
         timer.startIn(1_000)
         timer.onSessionEnded()
         assertEquals(SleepTimer.State.Inactive, timer.state.value)
+    }
+
+    @Test
+    fun fadeLowersVolumeThenPausesThenRestores() = runTest {
+        val timer = timer(fadeMs = 1_000)
+        timer.startIn(10_000)
+        advanceTimeBy(8_999)
+        runCurrent()
+        verify(exactly = 0) { manager.volume(any()) }
+        advanceTimeBy(600)
+        runCurrent()
+        verify(atLeast = 1) { manager.volume(match { it < 1f }) }
+        verify(exactly = 0) { manager.playing(false) }
+        advanceTimeBy(1_000)
+        runCurrent()
+        verifyOrder {
+            manager.volume(0f)
+            manager.playing(false)
+            manager.volume(1f)
+        }
+        assertEquals(SleepTimer.State.Inactive, timer.state.value)
+    }
+
+    @Test
+    fun cancelDuringFadeRestoresVolume() = runTest {
+        val timer = timer(fadeMs = 1_000)
+        timer.startIn(10_000)
+        advanceTimeBy(9_500)
+        runCurrent()
+        timer.cancel()
+        verify { manager.volume(1f) }
+        advanceTimeBy(5_000)
+        runCurrent()
+        verify(exactly = 0) { manager.playing(false) }
     }
 }

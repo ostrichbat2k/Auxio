@@ -62,6 +62,14 @@ interface PlaybackStateHolder {
     fun playing(playing: Boolean)
 
     /**
+     * Set the software output volume of the player. This does not affect hardware volume, and
+     * output paths that ignore software gain (such as a USB DAC) will not change.
+     *
+     * @param volume The volume, from 0 (silent) to 1 (unity).
+     */
+    fun volume(volume: Float)
+
+    /**
      * Seek to a position in the current song.
      *
      * @param positionMs The position to seek to, in milliseconds.

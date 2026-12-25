@@ -414,6 +414,10 @@ class ExoPlaybackStateHolder(
         if (desiredPlaying) playbackManager.playing(false)
     }
 
+    override fun volume(volume: Float) {
+        player.volume = volume.coerceIn(0f, 1f)
+    }
+
     override fun seekTo(positionMs: Long) {
         player.seekTo(positionMs)
         deferSave()
