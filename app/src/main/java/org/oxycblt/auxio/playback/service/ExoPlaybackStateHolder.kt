@@ -658,6 +658,18 @@ class ExoPlaybackStateHolder(
             sessionOngoing = true
         }
         manageAudioSession()
+
+        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+            // UsbAudioOutput.pause() -- Media3's AudioSink.pause() takes no reason, so it always
+            // applies its own grace period (see its doc comment) -- has no way to know this pause
+            // wasn't a quick same-app pause/resume but another app taking over outright, where a
+            // resume within RELEASE_GRACE_MS is not a realistic expectation. Releasing immediately
+            // here as well cancels that pending grace-period release (UsbAudioManager.releaseClaim
+            // cancels whichever release is already pending before scheduling or running a new
+            // one), or, if this runs first, simply leaves the later grace-period release a no-op
+            // once it finds the claim already gone.
+            usbAudioManager.releaseClaim(delayMs = 0)
+        }
     }
 
     override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -689,18 +701,6 @@ class ExoPlaybackStateHolder(
                 )
                 openAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
             }
-        }
-
-        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
-            // UsbAudioOutput.pause() -- Media3's AudioSink.pause() takes no reason, so it always
-            // applies its own grace period (see its doc comment) -- has no way to know this pause
-            // wasn't a quick same-app pause/resume but another app taking over outright, where a
-            // resume within RELEASE_GRACE_MS is not a realistic expectation. Releasing immediately
-            // here as well cancels that pending grace-period release (UsbAudioManager.releaseClaim
-            // cancels whichever release is already pending before scheduling or running a new
-            // one), or, if this runs first, simply leaves the later grace-period release a no-op
-            // once it finds the claim already gone.
-            usbAudioManager.releaseClaim(delayMs = 0)
         }
     }
 
