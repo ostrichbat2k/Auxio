@@ -34,7 +34,6 @@ import androidx.media3.exoplayer.BaseRenderer
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -60,6 +59,7 @@ import org.oxycblt.auxio.image.ImageSettings
 import org.oxycblt.auxio.music.MusicRepository
 import org.oxycblt.auxio.playback.PlaybackSettings
 import org.oxycblt.auxio.playback.persist.PersistenceRepository
+import org.oxycblt.auxio.playback.replaygain.DenormalizedMediaCodecAudioRenderer
 import org.oxycblt.auxio.playback.replaygain.ReplayGainAudioProcessor
 import org.oxycblt.auxio.playback.state.DeferredPlayback
 import org.oxycblt.auxio.playback.state.PlaybackCommand
@@ -105,7 +105,7 @@ class ExoPlaybackStateHolder(
     // player.playWhenReady happens to be mid-reconfigure -- see forceReconfigureOnDacStateChange's
     // own doc comment on why its final step reads this instead of a stale snapshot.
     @Volatile private var desiredPlaying = false
-    private var openAudioEffectSession = false
+    private var openAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
 
     var sessionOngoing = false
         private set
@@ -383,12 +383,14 @@ class ExoPlaybackStateHolder(
         pendingPlayJob?.cancel()
         if (!playing) {
             player.playWhenReady = false
+            deferSave()
             return
         }
         pendingPlayJob = restoreScope.launch {
             usbAudioManager.triggerActivation()
             usbAudioManager.awaitActivation()
             withContext(Dispatchers.Main) { player.playWhenReady = true }
+            deferSave()
         }
     }
 
@@ -433,7 +435,7 @@ class ExoPlaybackStateHolder(
     override fun newPlayback(command: PlaybackCommand) {
         parent = command.parent
         player.shuffleModeEnabled = command.shuffled
-        player.setMediaItems(command.queue.map { it.buildMediaItem() })
+        player.setMediaItems(command.queue.map { it.buildMediaItem(command.parent) })
         val startIndex =
             command.song
                 ?.let { command.queue.indexOf(it) }
@@ -529,40 +531,22 @@ class ExoPlaybackStateHolder(
             }
 
         if (nextIndex == C.INDEX_UNSET) {
-            player.addMediaItems(songs.map { it.buildMediaItem() })
+            player.addMediaItems(songs.map { it.buildMediaItem(parent) })
         } else {
-            player.addMediaItems(nextIndex, songs.map { it.buildMediaItem() })
+            player.addMediaItems(nextIndex, songs.map { it.buildMediaItem(parent) })
         }
         playbackManager.ack(this, ack)
         deferSave()
     }
 
     override fun addToQueue(songs: List<Song>, ack: StateAck.AddToQueue) {
-        player.addMediaItems(songs.map { it.buildMediaItem() })
+        player.addMediaItems(songs.map { it.buildMediaItem(parent) })
         playbackManager.ack(this, ack)
         deferSave()
     }
 
     override fun move(from: Int, to: Int, ack: StateAck.Move) {
-        val indices = player.unscrambleQueueIndices()
-        if (indices.isEmpty()) {
-            return
-        }
-
-        val trueFrom = indices[from]
-        val trueTo = indices[to]
-        // ExoPlayer does not actually update it's ShuffleOrder when moving items. Retain a
-        // semblance of "normalcy" by doing a weird no-op swap that actually moves the item.
-        when {
-            trueFrom > trueTo -> {
-                player.moveMediaItem(trueFrom, trueTo)
-                player.moveMediaItem(trueTo + 1, trueFrom)
-            }
-            trueTo > trueFrom -> {
-                player.moveMediaItem(trueFrom, trueTo)
-                player.moveMediaItem(trueTo - 1, trueFrom)
-            }
-        }
+        player.moveMediaItem(from, to)
         playbackManager.ack(this, ack)
         deferSave()
     }
@@ -608,7 +592,7 @@ class ExoPlaybackStateHolder(
             // DeferredPlayback.RestoreState) still ends up paused here regardless, since nothing
             // has played yet at that point and playWhenReady is reliably false.
             val wasPlaying = player.playWhenReady
-            player.setMediaItems(rawQueue.heap.map { it.buildMediaItem() })
+            player.setMediaItems(rawQueue.heap.map { it.buildMediaItem(parent) })
             if (rawQueue.isShuffled) {
                 player.shuffleModeEnabled = true
                 player.setShuffleOrder(BetterShuffleOrder(rawQueue.shuffledMapping.toIntArray()))
@@ -670,24 +654,10 @@ class ExoPlaybackStateHolder(
                 "REMOTE=${Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE} " +
                 "END_OF_MEDIA_ITEM=${Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM}]"
         )
-
         if (player.playWhenReady) {
-            // Mark that we have started playing so that the notification can now be posted.
-            L.d("Player has started playing")
             sessionOngoing = true
-            if (!openAudioEffectSession) {
-                // Convention to start an audioeffect session on play/pause rather than
-                // start/stop
-                L.d("Opening audio effect session")
-                broadcastAudioEffectAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
-                openAudioEffectSession = true
-            }
-        } else if (openAudioEffectSession) {
-            // Make sure to close the audio session when we stop playback.
-            L.d("Closing audio effect session")
-            broadcastAudioEffectAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
-            openAudioEffectSession = false
         }
+        manageAudioSession()
 
         if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
             // UsbAudioOutput.pause() -- Media3's AudioSink.pause() takes no reason, so it always
@@ -699,6 +669,38 @@ class ExoPlaybackStateHolder(
             // one), or, if this runs first, simply leaves the later grace-period release a no-op
             // once it finds the claim already gone.
             usbAudioManager.releaseClaim(delayMs = 0)
+        }
+    }
+
+    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+        super.onAudioSessionIdChanged(audioSessionId)
+        manageAudioSession()
+    }
+
+    private fun manageAudioSession() {
+        if (openAudioEffectSessionId == player.audioSessionId) {
+            return
+        }
+        if (player.playWhenReady) {
+            if (openAudioEffectSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                broadcastAudioEffectAction(
+                    AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION,
+                    openAudioEffectSessionId,
+                )
+            }
+            broadcastAudioEffectAction(
+                AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION,
+                player.audioSessionId,
+            )
+            openAudioEffectSessionId = player.audioSessionId
+        } else {
+            if (openAudioEffectSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                broadcastAudioEffectAction(
+                    AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION,
+                    openAudioEffectSessionId,
+                )
+                openAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
+            }
         }
     }
 
@@ -793,7 +795,7 @@ class ExoPlaybackStateHolder(
         playbackManager.next()
     }
 
-    private fun broadcastAudioEffectAction(event: String) {
+    private fun broadcastAudioEffectAction(event: String, audioSessionId: Int) {
         L.d("Broadcasting AudioEffect event: $event")
         context.sendBroadcast(
             Intent(event)
@@ -854,17 +856,18 @@ class ExoPlaybackStateHolder(
         currentSaveJob = saveScope.launch { block() }
     }
 
-    private fun Song.buildMediaItem() = MediaItem.Builder().setUri(uri).setTag(this).build()
+    private fun Song.buildMediaItem(parent: MusicParent?) =
+        MediaItem.Builder().setUri(uri).setTag(AuxioTag(this, parent)).build()
 
     private val MediaItem.song: Song?
-        get() = this.localConfiguration?.tag as? Song?
+        get() = (this.localConfiguration?.tag as? AuxioTag?)?.song
 
     private fun Player.unscrambleQueueIndices(): List<Int> {
         val timeline = currentTimeline
         if (timeline.isEmpty) {
             return emptyList()
         }
-        val queue = mutableListOf<Int>()
+        val queue = ArrayDeque<Int>(timeline.windowCount)
 
         // Add the active queue item.
         val currentMediaItemIndex = currentMediaItemIndex
@@ -885,7 +888,7 @@ class ExoPlaybackStateHolder(
                         shuffleModeEnabled,
                     )
                 if (lastMediaItemIndex != C.INDEX_UNSET) {
-                    queue.add(lastMediaItemIndex)
+                    queue.addLast(lastMediaItemIndex)
                 }
             }
             if (firstMediaItemIndex != C.INDEX_UNSET) {
@@ -896,7 +899,7 @@ class ExoPlaybackStateHolder(
                         shuffleModeEnabled,
                     )
                 if (firstMediaItemIndex != C.INDEX_UNSET) {
-                    queue.add(0, firstMediaItemIndex)
+                    queue.addFirst(firstMediaItemIndex)
                 }
             }
         }
@@ -921,7 +924,7 @@ class ExoPlaybackStateHolder(
     ) {
         fun create(): ExoPlaybackStateHolder {
             // Since Auxio is a music player, only specify an audio renderer to save
-            // battery/apk size/cache size]
+            // battery/apk size/cache size
             val audioRenderer = RenderersFactory { handler, _, audioListener, _, _ ->
                 // A ready UAC3 DAC session takes over output entirely, bypassing AudioTrack/the
                 // mixer/ReplayGain processing (no AudioProcessor chain runs on this path yet).
@@ -969,7 +972,7 @@ class ExoPlaybackStateHolder(
                                 .build(),
                         ),
                     ),
-                    MediaCodecAudioRenderer(
+                    DenormalizedMediaCodecAudioRenderer(
                         context,
                         MediaCodecSelector.DEFAULT,
                         handler,
