@@ -40,9 +40,10 @@ internal fun Metadata.musicBrainzId() =
         ?.first()
 
 internal fun Metadata.name() =
-    (xiph["TITLE"] ?: mp4["©nam"] ?: mp4["©trk"] ?: id3v2["TIT2"])?.first()
+    (xiph["TITLE"] ?: mp4["©nam"] ?: mp4["©trk"] ?: id3v2["TIT2"])?.joinToString("")
 
-internal fun Metadata.sortName() = (xiph["TITLESORT"] ?: mp4["sonm"] ?: id3v2["TSOT"])?.first()
+internal fun Metadata.sortName() =
+    (xiph["TITLESORT"] ?: mp4["sonm"] ?: id3v2["TSOT"])?.joinToString("")
 
 // Lyrics. id3v2["SYLT"]/id3v2["USLT"] are populated by JMetadataBuilder from the ID3v2
 // SYLT/USLT frames (JMetadataBuilder renders SYLT as LRC-formatted text, so downstream parsing
@@ -106,9 +107,11 @@ internal fun Metadata.albumMusicBrainzId() =
             ?: id3v2["TXXX:MUSICBRAINZ_ALBUMID"])
         ?.first()
 
-internal fun Metadata.albumName() = (xiph["ALBUM"] ?: mp4["©alb"] ?: id3v2["TALB"])?.first()
+internal fun Metadata.albumName() =
+    (xiph["ALBUM"] ?: mp4["©alb"] ?: id3v2["TALB"])?.joinToString("")
 
-internal fun Metadata.albumSortName() = (xiph["ALBUMSORT"] ?: mp4["soal"] ?: id3v2["TSOA"])?.first()
+internal fun Metadata.albumSortName() =
+    (xiph["ALBUMSORT"] ?: mp4["soal"] ?: id3v2["TSOA"])?.joinToString("")
 
 internal fun Metadata.releaseTypes() =
     // GRP/GRP1 are assumed to also pertain to release types.
